@@ -12,6 +12,7 @@
   "build": {
     "appId": "com.sid.swachh",
     "productName": "swachh",
+    "afterPack": "scripts/adhoc-sign.js",
     "mac": {
       "target": [
         {

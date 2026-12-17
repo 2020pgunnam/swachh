@@ -1,6 +1,7 @@
 // Installs the freshly built app into /Applications, replacing the previous
 // Swachh.app only after a complete copy has been staged beside it.
 const fs = require('fs');
+const { execFileSync } = require('child_process');
 const path = require('path');
 
 if (process.platform !== 'darwin') {
@@ -20,7 +21,11 @@ if (!fs.existsSync(source)) {
 
 try {
   fs.rmSync(staging, { recursive: true, force: true });
-  fs.cpSync(source, staging, { recursive: true, dereference: true });
+  // ditto copies app bundles faithfully. fs.cpSync rewrote the Electron
+  // framework's relative symlinks as absolute links back into dist/, and the
+  // installed app crashed on launch (Electron refuses a framework that points
+  // outside its own bundle).
+  execFileSync('ditto', [source, staging], { stdio: 'inherit' });
   fs.rmSync(destination, { recursive: true, force: true });
   fs.renameSync(staging, destination);
   console.log(`✓ Updated ${destination}`);
