@@ -515,9 +515,59 @@ function setupIPC() {
   // Get all clips (merged with user data)
   ipcMain.handle('clips:get', () => {
     if (!PROJECT_FOLDER) return [];
-    const { clips } = loadClips(PROJECT_FOLDER);
-    return mergeWithUserData(clips, PROJECT_FOLDER);
+    const data = loadClips(PROJECT_FOLDER);
+    reconcileMovedClips(PROJECT_FOLDER, data);
+    return mergeWithUserData(data.clips, PROJECT_FOLDER);
   });
+
+  // Clips moved in Finder since the last scan still carry their old
+  // relativePath, so they won't play and get the wrong folder tags. Find each
+  // missing clip by filename (only when that name is unique in the project)
+  // and point it, and its user data, at where it lives now. Thumbnails keep
+  // their existing file. A full rescan isn't needed for this.
+  function reconcileMovedClips(projectFolder, data) {
+    const clips = data.clips || [];
+    if (!clips.length) return;
+    const missing = clips.filter(c =>
+      !fs.existsSync(path.join(projectFolder, c.relativePath)));
+    if (!missing.length) return;
+
+    const byName = new Map();
+    for (const full of findVideoFiles(projectFolder)) {
+      const rel = path.relative(projectFolder, full);
+      const name = path.basename(rel);
+      byName.set(name, byName.has(name) ? null : rel); // null = ambiguous
+    }
+    const taken = new Set(clips.map(c => c.relativePath));
+    const ud = loadUserData(projectFolder);
+    let udChanged = false;
+    let moved = 0;
+
+    for (const clip of missing) {
+      const now = byName.get(clip.filename);
+      if (!now || taken.has(now)) continue;
+      const old = clip.relativePath;
+      taken.delete(old);
+      taken.add(now);
+      clip.relativePath = now;
+      clip.subfolder = path.dirname(now) === '.' ? '' : path.dirname(now);
+      if (ud[old] && !ud[now]) {
+        ud[now] = ud[old];
+        delete ud[old];
+        udChanged = true;
+      }
+      moved++;
+    }
+    if (!moved) return;
+
+    const { clipsJson } = getProjectPaths(projectFolder);
+    try {
+      fs.writeFileSync(clipsJson, JSON.stringify(data, null, 2));
+      if (udChanged) saveUserData(projectFolder, ud);
+    } catch (error) {
+      console.error('Could not save updated clip locations:', error.message);
+    }
+  }
 
   function folderForTag(tag) {
     const folder = String(tag || '').trim();
