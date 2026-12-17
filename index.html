@@ -404,6 +404,7 @@ select.toolbar-select:hover { border-color: var(--border2); color: var(--text); 
 
 /* Tags */
 .tags-wrap { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+.tag-pill.tag-pill-folder { cursor: default; opacity: 0.75; }
 .tag-pill {
   display: flex; align-items: center; gap: 3px;
   padding: 3px 8px 3px 8px; border-radius: 12px;
@@ -1266,7 +1267,8 @@ function applyFilters() {
   // Toggle filters
   if (state.filters.starred)  clips = clips.filter(c => c.starred);
   if (state.filters.blank)    clips = clips.filter(c => c.isBlankCandidate);
-  if (state.filters.untagged) clips = clips.filter(c => !(c.tags || []).length);
+  // "Untagged" means no tags you added yourself; folder tags don't count.
+  if (state.filters.untagged) clips = clips.filter(c => !(c.tags || []).some(t => !(c.folderTags || []).includes(t)));
 
   // Sort
   clips.sort((a, b) => {
@@ -1661,26 +1663,33 @@ function renderMeta(id, rows) {
 
 function renderDetailTags(clip) {
   const activeTags = clip.tags || [];
-  const primaryTag = activeTags.includes(clip.primaryTag) ? clip.primaryTag : '';
+  // Folder tags come from where the clip lives: shown, but not removable here.
+  const folderTags = clip.folderTags || [];
+  const userTags   = activeTags.filter(t => !folderTags.includes(t));
+  const primaryTag = userTags.includes(clip.primaryTag) ? clip.primaryTag : '';
 
-  // Active tags (click to remove)
+  // Active tags (click to remove; folder tags are fixed)
   const wrap = document.getElementById('active-tags');
-  wrap.innerHTML = activeTags.map(t => `
-    <span class="tag-pill" data-tag="${t}">${t}${t === primaryTag ? ' ★' : ''} <span class="tag-x"></span></span>
-  `).join('');
-  wrap.querySelectorAll('.tag-pill').forEach(el => {
+  wrap.innerHTML =
+    folderTags.map(t => `
+      <span class="tag-pill tag-pill-folder" data-tag="${t}" title="From the clip's folder">📁 ${t}</span>
+    `).join('') +
+    userTags.map(t => `
+      <span class="tag-pill tag-pill-user" data-tag="${t}">${t}${t === primaryTag ? ' ★' : ''} <span class="tag-x"></span></span>
+    `).join('');
+  wrap.querySelectorAll('.tag-pill-user').forEach(el => {
     el.addEventListener('click', () => removeTag(clip, el.dataset.tag));
   });
 
   const primaryControl = document.getElementById('primary-tag-control');
-  if (activeTags.length) {
-    const automatic = activeTags[activeTags.length - 1];
+  if (userTags.length) {
+    const automatic = userTags[userTags.length - 1];
     primaryControl.innerHTML = `
       <label style="display:block;margin:7px 0 5px;font-size:11px;color:var(--text3)">
         Folder tag
         <select class="toolbar-select" id="primary-tag-select" style="margin-left:6px;font-size:11px;padding:3px 6px">
           <option value="">Most recently added (${automatic})</option>
-          ${activeTags.map(t => `<option value="${t}" ${t === primaryTag ? 'selected' : ''}>${t}</option>`).join('')}
+          ${userTags.map(t => `<option value="${t}" ${t === primaryTag ? 'selected' : ''}>${t}</option>`).join('')}
         </select>
       </label>`;
     primaryControl.querySelector('#primary-tag-select').addEventListener('change', e => {
@@ -1697,6 +1706,7 @@ function renderDetailTags(clip) {
   `).join('');
   presetRow.querySelectorAll('.preset-tag').forEach(el => {
     el.addEventListener('click', () => {
+      if (folderTags.includes(el.dataset.tag)) return; // set by the clip's folder
       if (activeTags.includes(el.dataset.tag)) removeTag(clip, el.dataset.tag);
       else addTag(clip, el.dataset.tag);
     });

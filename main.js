@@ -153,11 +153,36 @@ function savePresetTags(projectFolder, tags) {
   fs.writeFileSync(presetTagsJson, JSON.stringify(tags, null, 2));
 }
 
+// ── Folder tags ───────────────────────────────────────────────────────────────
+// Every folder a clip sits in (relative to the project root) is applied as a
+// tag automatically. Folder tags are derived on load and never written to
+// user_data.json, so they always follow the clip's current location.
+// "Malaysia/Petronas/C0001.MP4" → ["Malaysia", "Petronas"]
+function folderTagsFor(relativePath) {
+  const dir = path.dirname(relativePath || '');
+  if (!dir || dir === '.') return [];
+  return dir.split(/[\\/]+/).filter(Boolean);
+}
+
+// Folder tags the user hasn't also added themselves. Only these are automatic:
+// a clip that a tag moved into "beach/" keeps "beach" as a real, removable tag.
+function autoFolderTags(storedTags, relativePath) {
+  const stored = Array.isArray(storedTags) ? storedTags : [];
+  return folderTagsFor(relativePath).filter(t => !stored.includes(t));
+}
+
+// Automatic folder tags first, then the user's own tags.
+function withFolderTags(storedTags, relativePath) {
+  const stored = Array.isArray(storedTags) ? storedTags : [];
+  return [...autoFolderTags(stored, relativePath), ...stored];
+}
+
 function mergeWithUserData(clips, projectFolder) {
   const ud = loadUserData(projectFolder);
   return clips.map(c => ({
     ...c,
-    tags:         (ud[c.relativePath] || {}).tags         ?? [],
+    folderTags:   autoFolderTags((ud[c.relativePath] || {}).tags, c.relativePath),
+    tags:         withFolderTags((ud[c.relativePath] || {}).tags, c.relativePath),
     primaryTag:   (ud[c.relativePath] || {}).primaryTag   ?? '',
     notes:        (ud[c.relativePath] || {}).notes        ?? '',
     starred:      (ud[c.relativePath] || {}).starred      ?? false,
@@ -539,6 +564,19 @@ function setupIPC() {
       if (key in updates) next[key] = updates[key];
     }
 
+    // Folder tags come from where the clip lives, so they are never stored and
+    // never drive a move. Strip them (and any copy left in older data) before
+    // saving; they are added back to the tags returned to the renderer.
+    const currentAutoTags = autoFolderTags(previous.tags, relativePath);
+    if ('tags' in updates || 'primaryTag' in updates) {
+      if (Array.isArray(next.tags)) next.tags = next.tags.filter(t => !currentAutoTags.includes(t));
+      if (currentAutoTags.includes(next.primaryTag)) next.primaryTag = '';
+    }
+    const clipTags = (rp) => ({
+      tags:       withFolderTags(next.tags, rp),
+      folderTags: autoFolderTags(next.tags, rp),
+    });
+
     const tagsChanged = 'tags' in updates || 'primaryTag' in updates;
     const tags = Array.isArray(next.tags) ? next.tags : [];
     const previousTags = Array.isArray(previous.tags) ? previous.tags : [];
@@ -555,7 +593,7 @@ function setupIPC() {
     if (!tagsChanged || (!tags.length && !shouldRestoreOriginal)) {
       ud[relativePath] = next;
       saveUserData(PROJECT_FOLDER, ud);
-      return { ok: true, clip: { relativePath, primaryTag: next.primaryTag || '' } };
+      return { ok: true, clip: { relativePath, primaryTag: next.primaryTag || '', ...clipTags(relativePath) } };
     }
 
     try {
@@ -636,6 +674,7 @@ function setupIPC() {
           subfolder: path.dirname(newRelativePath) === '.' ? '' : path.dirname(newRelativePath),
           thumbnail: newThumbnail,
           primaryTag: next.primaryTag || '',
+          ...clipTags(newRelativePath),
         },
       };
     } catch (error) {
