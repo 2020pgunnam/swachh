@@ -1025,9 +1025,12 @@ const state = {
 // All tags ever used on any clip, plus the project's preset tags — so a custom
 // tag typed on one clip becomes a one-click chip on every other clip from then on.
 function getKnownTags() {
+  // Folder tags are left out: they come from where a clip lives, and adding
+  // one as a normal tag would move the clip into a new top-level folder.
   const counts = {};
   for (const c of state.clips) {
-    for (const t of (c.tags || [])) counts[t] = (counts[t] || 0) + 1;
+    const auto = c.folderTags || [];
+    for (const t of (c.tags || [])) if (!auto.includes(t)) counts[t] = (counts[t] || 0) + 1;
   }
   const custom = Object.keys(counts)
     .filter(t => !state.presetTags.includes(t))
@@ -1197,11 +1200,79 @@ function buildSidebarFilters() {
   buildTagFilterGroup();
 }
 
+// Folder a clip lives in, relative to the project ("Malaysia/Petronas"), or ''.
+function clipFolder(clip) {
+  const rp = (clip.relativePath || '').replace(/\\/g, '/');
+  const i = rp.lastIndexOf('/');
+  return i === -1 ? '' : rp.slice(0, i);
+}
+
+// Folder-tag filters are stored as "folder:<path>" so "Malaysia/Nitin" and
+// "Indonesia/Nitin" stay distinct; plain strings are user-added tags.
+const FOLDER_FILTER = 'folder:';
+function clipInFolder(clip, folderPath) {
+  const f = clipFolder(clip);
+  return f === folderPath || f.startsWith(folderPath + '/');
+}
+
+// Tags section: folders as a nested tree (Petronas under Malaysia), each node
+// counting every clip inside it, then the user's own tags as a flat list.
 function buildTagFilterGroup() {
-  buildCheckGroup('filter-tags', countByTag(), (v) => state.filters.tags.has(v), (v,checked) => {
-    if (checked) state.filters.tags.add(v); else state.filters.tags.delete(v);
-    applyFilters(); renderGrid();
-  });
+  const el = document.getElementById('filter-tags');
+  el.innerHTML = '';
+
+  const root = { children: new Map(), count: 0 };
+  for (const c of state.clips) {
+    const f = clipFolder(c);
+    if (!f) continue;
+    let node = root, pathSoFar = '';
+    for (const part of f.split('/')) {
+      pathSoFar = pathSoFar ? `${pathSoFar}/${part}` : part;
+      if (!node.children.has(part)) node.children.set(part, { name: part, path: pathSoFar, children: new Map(), count: 0 });
+      node = node.children.get(part);
+      node.count++;
+    }
+  }
+
+  const addOption = (key, label, count, depth) => {
+    const id = `chk-filter-tags-${key}`;
+    const div = document.createElement('div');
+    div.className = 'filter-opt';
+    if (depth) div.style.paddingLeft = `${8 + depth * 16}px`;
+    div.innerHTML = `
+      <input type="checkbox" ${state.filters.tags.has(key) ? 'checked' : ''}>
+      <label>${label}</label>
+      <span class="count">${count}</span>
+    `;
+    const input = div.querySelector('input');
+    input.id = id;
+    div.querySelector('label').htmlFor = id;
+    input.addEventListener('change', e => {
+      if (e.target.checked) state.filters.tags.add(key); else state.filters.tags.delete(key);
+      applyFilters(); renderGrid();
+    });
+    el.appendChild(div);
+  };
+
+  const byCount = (a, b) => b.count - a.count || a.name.localeCompare(b.name);
+  const walk = (node, depth) => {
+    for (const child of [...node.children.values()].sort(byCount)) {
+      const label = depth ? `<span style="color:var(--text3)">└</span> ${child.name}` : `📁 ${child.name}`;
+      addOption(FOLDER_FILTER + child.path, label, child.count, depth);
+      walk(child, depth + 1);
+    }
+  };
+  walk(root, 0);
+
+  // User-added tags (anything that isn't one of the clip's own folder tags).
+  const userCounts = {};
+  for (const c of state.clips) {
+    const auto = c.folderTags || [];
+    for (const t of (c.tags || [])) if (!auto.includes(t)) userCounts[t] = (userCounts[t] || 0) + 1;
+  }
+  for (const [t, n] of Object.entries(userCounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+    addOption(t, t, n, 0);
+  }
 }
 
 function countBy(keyOrFn) {
@@ -1262,7 +1333,13 @@ function applyFilters() {
   if (state.filters.days.size)    clips = clips.filter(c => state.filters.days.has(c.day));
   if (state.filters.focal.size)   clips = clips.filter(c => state.filters.focal.has(c.focalLength));
   if (state.filters.res.size)     clips = clips.filter(c => state.filters.res.has(fmt_res(c.width, c.height)));
-  if (state.filters.tags.size)    clips = clips.filter(c => (c.tags || []).some(t => state.filters.tags.has(t)));
+  if (state.filters.tags.size) {
+    const folderKeys = [...state.filters.tags].filter(k => k.startsWith(FOLDER_FILTER)).map(k => k.slice(FOLDER_FILTER.length));
+    const plainTags  = [...state.filters.tags].filter(k => !k.startsWith(FOLDER_FILTER));
+    clips = clips.filter(c =>
+      folderKeys.some(f => clipInFolder(c, f)) ||
+      (c.tags || []).some(t => plainTags.includes(t) && !(c.folderTags || []).includes(t)));
+  }
 
   // Toggle filters
   if (state.filters.starred)  clips = clips.filter(c => c.starred);
@@ -1671,9 +1748,9 @@ function renderDetailTags(clip) {
   // Active tags (click to remove; folder tags are fixed)
   const wrap = document.getElementById('active-tags');
   wrap.innerHTML =
-    folderTags.map(t => `
-      <span class="tag-pill tag-pill-folder" data-tag="${t}" title="From the clip's folder">📁 ${t}</span>
-    `).join('') +
+    (folderTags.length ? `
+      <span class="tag-pill tag-pill-folder" title="From the clip's folder">📁 ${folderTags.join(' › ')}</span>
+    ` : '') +
     userTags.map(t => `
       <span class="tag-pill tag-pill-user" data-tag="${t}">${t}${t === primaryTag ? ' ★' : ''} <span class="tag-x"></span></span>
     `).join('');
