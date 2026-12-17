@@ -533,23 +533,28 @@ function setupIPC() {
     if (!missing.length) return;
 
     const byName = new Map();
+    const bySize = new Map();
     for (const full of findVideoFiles(projectFolder)) {
       const rel = path.relative(projectFolder, full);
       const name = path.basename(rel);
       byName.set(name, byName.has(name) ? null : rel); // null = ambiguous
+      let size = null;
+      try { size = fs.statSync(full).size; } catch {}
+      if (size) bySize.set(size, bySize.has(size) ? null : rel);
     }
     const taken = new Set(clips.map(c => c.relativePath));
     const ud = loadUserData(projectFolder);
     let udChanged = false;
     let moved = 0;
 
-    for (const clip of missing) {
-      const now = byName.get(clip.filename);
-      if (!now || taken.has(now)) continue;
+    // Pass 1: same filename, new folder. Pass 2: renamed in Finder — match by
+    // exact byte size, only when exactly one file in the project has it.
+    const relocate = (clip, now) => {
       const old = clip.relativePath;
       taken.delete(old);
       taken.add(now);
       clip.relativePath = now;
+      clip.filename = path.basename(now);
       clip.subfolder = path.dirname(now) === '.' ? '' : path.dirname(now);
       if (ud[old] && !ud[now]) {
         ud[now] = ud[old];
@@ -557,6 +562,16 @@ function setupIPC() {
         udChanged = true;
       }
       moved++;
+    };
+    const stillMissing = [];
+    for (const clip of missing) {
+      const now = byName.get(clip.filename);
+      if (now && !taken.has(now)) relocate(clip, now);
+      else stillMissing.push(clip);
+    }
+    for (const clip of stillMissing) {
+      const now = clip.size ? bySize.get(clip.size) : null;
+      if (now && !taken.has(now)) relocate(clip, now);
     }
     if (!moved) return;
 
