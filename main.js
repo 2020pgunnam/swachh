@@ -533,22 +533,24 @@ function setupIPC() {
     if (!missing.length) return;
 
     const byName = new Map();
-    const bySize = new Map();
+    const allFiles = [];
     for (const full of findVideoFiles(projectFolder)) {
       const rel = path.relative(projectFolder, full);
       const name = path.basename(rel);
       byName.set(name, byName.has(name) ? null : rel); // null = ambiguous
-      let size = null;
-      try { size = fs.statSync(full).size; } catch {}
-      if (size) bySize.set(size, bySize.has(size) ? null : rel);
+      allFiles.push(rel);
     }
+    const knownNames = new Set(clips.map(c => c.filename));
+    const escapeRe = str => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const taken = new Set(clips.map(c => c.relativePath));
     const ud = loadUserData(projectFolder);
     let udChanged = false;
     let moved = 0;
 
-    // Pass 1: same filename, new folder. Pass 2: renamed in Finder — match by
-    // exact byte size, only when exactly one file in the project has it.
+    // Pass 1: same filename, new folder. Pass 2: renamed in Finder but still
+    // starting with the original name ("C4055.MP4" → "C4055 (bus).MP4"), only
+    // when exactly one unclaimed file fits. (File size isn't used: constant-
+    // bitrate cameras give many clips the exact same size.)
     const relocate = (clip, now) => {
       const old = clip.relativePath;
       taken.delete(old);
@@ -570,8 +572,17 @@ function setupIPC() {
       else stillMissing.push(clip);
     }
     for (const clip of stillMissing) {
-      const now = clip.size ? bySize.get(clip.size) : null;
-      if (now && !taken.has(now)) relocate(clip, now);
+      const ext  = path.extname(clip.filename);
+      const stem = path.basename(clip.filename, ext);
+      if (!stem) continue;
+      const startsWithStem = new RegExp(`^${escapeRe(stem)}(?![0-9A-Za-z])`);
+      const candidates = allFiles.filter(rel => {
+        const name = path.basename(rel);
+        return !taken.has(rel) && !knownNames.has(name)
+          && path.extname(name).toLowerCase() === ext.toLowerCase()
+          && startsWithStem.test(name);
+      });
+      if (candidates.length === 1) relocate(clip, candidates[0]);
     }
     if (!moved) return;
 
