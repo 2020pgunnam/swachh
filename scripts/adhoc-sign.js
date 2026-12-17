@@ -16,6 +16,11 @@ module.exports = async function afterPack(context) {
     `${context.packager.appInfo.productFilename}.app`
   );
 
+  // codesign refuses bundles carrying extended attributes ("resource fork,
+  // Finder information, or similar detritus not allowed"), which files pick up
+  // in synced folders like ~/Documents. Strip them before signing.
+  execFileSync('xattr', ['-cr', appPath], { stdio: 'inherit' });
+
   execFileSync('codesign', ['--deep', '--force', '--sign', '-', appPath], {
     stdio: 'inherit',
   });
