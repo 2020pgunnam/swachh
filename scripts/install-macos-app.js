@@ -25,7 +25,16 @@ try {
   // framework's relative symlinks as absolute links back into dist/, and the
   // installed app crashed on launch (Electron refuses a framework that points
   // outside its own bundle).
-  execFileSync('ditto', [source, staging], { stdio: 'inherit' });
+  // --noextattr/--norsrc/--noqtn leave behind the extended attributes that
+  // synced folders like ~/Documents keep adding, which codesign rejects.
+  execFileSync('ditto', ['--norsrc', '--noextattr', '--noqtn', source, staging], { stdio: 'inherit' });
+  execFileSync('xattr', ['-cr', staging], { stdio: 'inherit' });
+
+  // Ad-hoc sign the copy here, outside the synced project folder. Without a
+  // real signature arm64 Macs refuse to run the app.
+  execFileSync('codesign', ['--deep', '--force', '--sign', '-', staging], { stdio: 'inherit' });
+  execFileSync('codesign', ['--verify', '--strict', staging], { stdio: 'inherit' });
+
   fs.rmSync(destination, { recursive: true, force: true });
   fs.renameSync(staging, destination);
   console.log(`✓ Updated ${destination}`);
